@@ -15,9 +15,12 @@ class ApprovalManager:
         self.pending: dict[str, dict] = {}   # signal_id -> {signal, message_id, ts}
 
     def submit(self, signal) -> str:
-        """Returns 'auto_approved' or 'pending'."""
-        if not self.required or not self.tg.enabled:
+        """Returns 'auto_approved', 'pending', or 'blocked'."""
+        if not self.required:
             return "auto_approved"
+        if not self.tg or not self.tg.enabled:
+            log.warning("Approval required, but Telegram is not configured; signal %s blocked", signal.id)
+            return "blocked"
         text = format_signal(signal) + "\n\n⏳ Awaiting your approval…"
         message_id = self.tg.send(text, buttons=[[
             ("✅ Approve", f"approve:{signal.id}"),
@@ -26,10 +29,10 @@ class ApprovalManager:
         self.pending[signal.id] = {"signal": signal, "message_id": message_id, "ts": time.time()}
         return "pending"
 
-    def process(self) -> list[tuple[str, object]]:
+    def process(self, callbacks: list[dict] | None = None) -> list[tuple[str, object]]:
         """Poll Telegram; returns [('approved'|'rejected', signal)] and expires stale ones."""
         results = []
-        for cb in self.tg.poll_callbacks():
+        for cb in callbacks if callbacks is not None else self.tg.poll_callbacks():
             data = cb["data"]
             if ":" not in data:
                 continue

@@ -56,7 +56,7 @@ ai:
 risk:
   paper_starting_balance: 100000   # virtual cash per market (INR for india, USD otherwise)
   risk_per_trade_pct: 1.0          # % of balance risked between entry and stop-loss
-  max_open_trades: 4               # across all markets
+  max_open_trades: 10              # across all markets
   max_daily_loss_pct: 4.0          # stop trading for the day after this drawdown
   atr_sl_multiplier: 1.5           # stop-loss  = entry -/+ 1.5 * ATR(14)
   atr_tp_multiplier: 2.5           # take-profit = entry +/- 2.5 * ATR(14)  (~1.67 reward:risk)

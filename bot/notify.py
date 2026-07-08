@@ -23,7 +23,10 @@ class Telegram:
     def _call(self, method: str, payload: dict) -> dict | None:
         try:
             r = requests.post(TG_API.format(token=self.token, method=method), json=payload, timeout=15)
-            return r.json()
+            res = r.json()
+            if not res.get("ok"):
+                log.error("Telegram %s returned error: %s", method, res)
+            return res
         except Exception as e:
             log.error("Telegram %s failed: %s", method, e)
             return None
@@ -43,25 +46,56 @@ class Telegram:
         log.error("Telegram send failed: %s", res)
         return None
 
+    def _chat_allowed(self, chat_id) -> bool:
+        return str(chat_id) == str(self.chat_id)
+
     def edit(self, message_id: int, text: str):
         if self.enabled and message_id:
             self._call("editMessageText", {"chat_id": self.chat_id, "message_id": message_id,
                                            "text": text, "parse_mode": "HTML"})
 
-    def poll_callbacks(self) -> list[dict]:
-        """Fetch pending button presses: [{'data': str, 'callback_id': str}]"""
+    def poll_updates(self) -> dict:
+        """Fetch Telegram commands and button presses for the configured chat."""
         if not self.enabled:
-            return []
+            return {"callbacks": [], "messages": []}
         res = self._call("getUpdates", {"offset": self._offset + 1, "timeout": 0,
-                                        "allowed_updates": ["callback_query"]})
-        out = []
+                                        "allowed_updates": ["callback_query", "message"]})
+        out = {"callbacks": [], "messages": []}
         if res and res.get("ok"):
             for upd in res["result"]:
                 self._offset = max(self._offset, upd["update_id"])
                 cq = upd.get("callback_query")
                 if cq:
-                    out.append({"data": cq.get("data", ""), "callback_id": cq["id"]})
+                    msg = cq.get("message") or {}
+                    chat = msg.get("chat") or {}
+                    if self._chat_allowed(chat.get("id")):
+                        log.info("Telegram callback received: %s", cq.get("data", ""))
+                        out["callbacks"].append({
+                            "data": cq.get("data", ""),
+                            "callback_id": cq["id"],
+                            "message_id": msg.get("message_id"),
+                        })
+                    else:
+                        log.warning("Ignoring Telegram callback from unauthorized chat %s", chat.get("id"))
+                        self.answer_callback(cq["id"], "Unauthorized chat.")
+                    continue
+
+                msg = upd.get("message") or {}
+                chat = msg.get("chat") or {}
+                if self._chat_allowed(chat.get("id")):
+                    log.info("Telegram message received: %s", msg.get("text", ""))
+                    out["messages"].append({
+                        "text": msg.get("text", ""),
+                        "message_id": msg.get("message_id"),
+                    })
+                elif msg.get("text"):
+                    log.warning("Ignoring Telegram message from unauthorized chat %s: %s",
+                                chat.get("id"), msg.get("text", ""))
         return out
+
+    def poll_callbacks(self) -> list[dict]:
+        """Fetch pending button presses: [{'data': str, 'callback_id': str}]"""
+        return self.poll_updates()["callbacks"]
 
     def answer_callback(self, callback_id: str, text: str):
         if self.enabled:

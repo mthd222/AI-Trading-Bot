@@ -14,6 +14,7 @@ import os
 import signal as os_signal
 import sys
 import time
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 
 import yaml
@@ -26,6 +27,7 @@ from bot.notify import Notifier, format_signal
 from bot.paper import PaperBroker
 from bot.propfirm import PropFirmGuard
 from bot.risk import RiskManager
+from bot.telegram_control import TelegramControl
 
 logging.basicConfig(
     level=logging.INFO,
@@ -36,6 +38,48 @@ logging.basicConfig(
 log = logging.getLogger("bot.main")
 
 IST = timezone(timedelta(hours=5, minutes=30))
+
+
+class SingleInstanceLock:
+    def __init__(self, path: str):
+        self.path = path
+        self.file = None
+
+    def acquire(self) -> bool:
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        self.file = open(self.path, "a+")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                self.file.seek(0)
+                msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self.file.close()
+            self.file = None
+            return False
+        self.file.seek(0)
+        self.file.truncate()
+        self.file.write(str(os.getpid()))
+        self.file.flush()
+        return True
+
+    def release(self):
+        if not self.file:
+            return
+        with suppress(Exception):
+            if os.name == "nt":
+                import msvcrt
+                self.file.seek(0)
+                msvcrt.locking(self.file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.file.fileno(), fcntl.LOCK_UN)
+        with suppress(Exception):
+            self.file.close()
+        self.file = None
 
 
 def load_config() -> dict:
@@ -64,6 +108,8 @@ class TradingBot:
         self.notifier = Notifier(self.cfg)
         self.telegram = self.notifier.telegram
         self.approvals = ApprovalManager(self.telegram, self.cfg) if self.telegram else None
+        self.controls = TelegramControl(self) if self.telegram else None
+        self.approval_required = self.cfg.get("approval", {}).get("required", False)
         self.paper = PaperBroker(self.cfg["risk"]["paper_starting_balance"])
         self.risk = RiskManager(self.cfg)
         pf = self.cfg.get("propfirm", {})
@@ -111,10 +157,24 @@ class TradingBot:
                 journal.record("signal", sig)
                 log.info("SIGNAL %s %s conf=%s%%", sig.side.upper(), sig.broker_symbol, sig.confidence)
 
-                if self.approvals:
+                if self.approval_required:
+                    if not self.approvals:
+                        msg = "Approval required, but Telegram notifications are disabled; order was not sent."
+                        journal.record("error", sig, note=msg)
+                        log.warning("%s %s", msg, sig.broker_symbol)
+                        self.notifier.info(
+                            f"[TradingBot] Approval blocked: {sig.broker_symbol}",
+                            f"Approval blocked for {sig.broker_symbol}: {msg}")
+                        continue
                     status = self.approvals.submit(sig)
                     if status == "auto_approved":
                         self.execute(sig)
+                    elif status == "blocked":
+                        msg = "Approval required, but Telegram is not configured; order was not sent."
+                        journal.record("error", sig, note=msg)
+                        self.notifier.info(
+                            f"[TradingBot] Approval blocked: {sig.broker_symbol}",
+                            f"Approval blocked for {sig.broker_symbol}: {msg}")
                     # else: pending — Telegram buttons decide
                     if self.notifier.email and self.notifier.email.enabled:
                         self.notifier.email.send(
@@ -123,12 +183,18 @@ class TradingBot:
                             f"TP {sig.take_profit} Qty {sig.quantity}\nR:R {sig.risk_reward()}\n\n"
                             f"{sig.reasoning}\n\nApprove or reject in Telegram.")
                 else:
-                    self.execute(sig)   # no telegram configured -> auto mode
+                    self.execute(sig)   # approval not required -> auto mode
 
     def _live_open_count(self) -> int:
         n = 0
         for b in self.live_brokers.values():
-            n += len(getattr(b, "tracked", {}) or {})
+            try:
+                if hasattr(b, "open_positions"):
+                    n += len(b.open_positions())
+                else:
+                    n += len(getattr(b, "tracked", {}) or {})
+            except Exception as e:
+                log.warning("Could not count live positions: %s", e)
         return n
 
     # ---------- execution ----------
@@ -193,13 +259,22 @@ class TradingBot:
             self.notifier.info(f"[TradingBot] {subject}", msg)
 
     # ---------- approvals ----------
-    def handle_approvals(self):
+    def handle_approvals(self, callbacks: list[dict] | None = None):
         if not self.approvals:
             return
-        for action, sig in self.approvals.process():
+        for action, sig in self.approvals.process(callbacks):
             journal.record(action, sig)
             if action == "approved":
                 self.execute(sig)
+
+    def handle_telegram(self):
+        if not self.telegram:
+            return
+        updates = self.telegram.poll_updates()
+        approval_callbacks = updates.get("callbacks", [])
+        if self.controls:
+            approval_callbacks = self.controls.process_updates(updates)
+        self.handle_approvals(approval_callbacks)
 
     # ---------- daily summary ----------
     def daily_summary(self):
@@ -226,7 +301,8 @@ class TradingBot:
                  ", ".join(m for m, c in self.cfg["markets"].items() if c.get("enabled")))
         self.notifier.info("[TradingBot] Started",
                            "🤖 <b>AI Trading Bot started</b>\nScanning for setups. "
-                           "You'll receive signals here for approval.")
+                           "You'll receive signals here for approval.\n\n"
+                           "Send /help for balance, P/L, open trades, and close controls.")
         scan_every = self.cfg["loop"]["scan_interval_minutes"] * 60
         monitor_every = self.cfg["loop"]["monitor_interval_seconds"]
         last_monitor = 0.0
@@ -234,7 +310,7 @@ class TradingBot:
         while self.running:
             try:
                 now = time.time()
-                self.handle_approvals()               # every tick (fast)
+                self.handle_telegram()                # commands + approval buttons
                 if now - last_monitor >= monitor_every:
                     self.monitor()
                     last_monitor = now
@@ -253,6 +329,12 @@ class TradingBot:
 
 
 def main():
+    state_dir = os.environ.get("BOT_STATE_DIR", ".")
+    lock = SingleInstanceLock(os.path.join(state_dir, "bot.lock"))
+    if not lock.acquire():
+        log.error("Another bot instance is already running. Stop the old python/main.py process before starting again.")
+        return 1
+
     bot = TradingBot()
 
     def _stop(*_):
@@ -262,7 +344,10 @@ def main():
         os_signal.signal(os_signal.SIGTERM, _stop)
     except Exception:
         pass
-    bot.run()
+    try:
+        bot.run()
+    finally:
+        lock.release()
 
 
 if __name__ == "__main__":

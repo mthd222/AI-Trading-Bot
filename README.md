@@ -43,6 +43,14 @@ Everything starts in **paper mode** — no broker account or money needed. Edit 
 
 Risk per trade 1% of balance · stop-loss 1.5×ATR, take-profit 2.5×ATR (≈1.67 reward:risk) · max 4 open trades · trading halts for the day at −4% daily loss · per-symbol 60-min signal cooldown · signals expire after 20 min without approval · NSE trades only during market hours (9:15–15:30 IST).
 
+## Telegram controls
+
+Send these commands to your configured Telegram bot chat while `main.py` is running:
+
+`/help` command menu | `/status` bot/account summary | `/balance` paper + live MT5 balance/equity | `/open` open trades with Close buttons | `/pnl` closed and floating P/L | `/close <id>` close one trade | `/close all` close every open paper/MT5 trade.
+
+Use the full ID shown by `/open`, for example `paper:abc123` or `mt5:123456789`, when closing a specific trade.
+
 ## Hosting
 
 **Your PC:** just `python main.py` (must be running during market hours; required anyway for MT5 live).
