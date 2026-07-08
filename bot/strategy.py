@@ -38,20 +38,30 @@ def scan_symbol(market: str, sym: dict, cfg: dict, balance: float, mode: str) ->
     data_symbol, broker_symbol = sym["data"], sym["broker"]
 
     cooldown = cfg["ai"].get("cooldown_minutes", 60) * 60
-    if time.time() - _last_signal_ts.get(data_symbol, 0) < cooldown:
+    remaining = cooldown - (time.time() - _last_signal_ts.get(data_symbol, 0))
+    if remaining > 0:
+        log.info("No signal for %s: cooldown active for %.0f more minutes", broker_symbol, remaining / 60)
         return None
 
     df = data.get_candles(data_symbol, cfg["markets"][market].get("timeframe", "15m"))
     if df is None:
+        log.info("No signal for %s: market data unavailable", broker_symbol)
         return None
 
     snap = indicators.snapshot(df)
     side = indicators.rule_prefilter(snap)
     if not side:
+        log.info("No signal for %s: no rule setup (price=%s rsi=%s macd_hist=%s)",
+                 broker_symbol, snap["price"], snap["rsi14"], snap["macd_hist"])
         return None
 
     verdict = ai.analyze(market, data_symbol, snap, side, cfg["ai"]["model"])
-    if not verdict or verdict["confidence"] < cfg["ai"]["min_confidence"]:
+    if not verdict:
+        log.info("No signal for %s: AI rejected %s setup", broker_symbol, side)
+        return None
+    if verdict["confidence"] < cfg["ai"]["min_confidence"]:
+        log.info("No signal for %s: AI confidence %s below min %s",
+                 broker_symbol, verdict["confidence"], cfg["ai"]["min_confidence"])
         return None
     side = verdict["side"]
 
@@ -68,6 +78,7 @@ def scan_symbol(market: str, sym: dict, cfg: dict, balance: float, mode: str) ->
     risk_amount = balance * cfg["risk"]["risk_per_trade_pct"] / 100
     per_unit_risk = abs(entry - stop_loss)
     if per_unit_risk <= 0:
+        log.info("No signal for %s: invalid risk distance", broker_symbol)
         return None
     quantity = risk_amount / per_unit_risk
     if market == "india":

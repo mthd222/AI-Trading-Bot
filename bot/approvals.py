@@ -15,7 +15,7 @@ class ApprovalManager:
         self.pending: dict[str, dict] = {}   # signal_id -> {signal, message_id, ts}
 
     def submit(self, signal) -> str:
-        """Returns 'auto_approved', 'pending', or 'blocked'."""
+        """Returns 'auto_approved', 'pending', 'blocked', or 'failed'."""
         if not self.required:
             return "auto_approved"
         if not self.tg or not self.tg.enabled:
@@ -26,6 +26,9 @@ class ApprovalManager:
             ("✅ Approve", f"approve:{signal.id}"),
             ("❌ Reject", f"reject:{signal.id}"),
         ]])
+        if message_id is None:
+            log.error("Telegram send failed for signal %s; approval not sent", signal.id)
+            return "failed"
         self.pending[signal.id] = {"signal": signal, "message_id": message_id, "ts": time.time()}
         return "pending"
 

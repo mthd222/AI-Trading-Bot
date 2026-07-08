@@ -23,7 +23,7 @@ markets:
     symbols:
       - data: EURUSD=X
         broker: EURUSD
-      - data: XAUUSD=X
+      - data: GC=F
         broker: XAUUSD
       - data: GBPUSD=X
         broker: GBPUSD

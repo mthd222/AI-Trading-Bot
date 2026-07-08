@@ -131,6 +131,8 @@ class TradingBot:
 
     # ---------- scanning ----------
     def scan(self):
+        scanned = 0
+        signaled = 0
         for market, mcfg in self.cfg["markets"].items():
             if not mcfg.get("enabled"):
                 continue
@@ -151,9 +153,11 @@ class TradingBot:
 
             balance = self.paper.balance(market)
             for sym in mcfg["symbols"]:
+                scanned += 1
                 sig = strategy.scan_symbol(market, sym, self.cfg, balance, mcfg["mode"])
                 if not sig:
                     continue
+                signaled += 1
                 journal.record("signal", sig)
                 log.info("SIGNAL %s %s conf=%s%%", sig.side.upper(), sig.broker_symbol, sig.confidence)
 
@@ -175,6 +179,10 @@ class TradingBot:
                         self.notifier.info(
                             f"[TradingBot] Approval blocked: {sig.broker_symbol}",
                             f"Approval blocked for {sig.broker_symbol}: {msg}")
+                    elif status == "failed":
+                        msg = "Telegram send failed; approval request was not delivered, order was not sent."
+                        journal.record("error", sig, note=msg)
+                        log.error("%s %s", msg, sig.broker_symbol)
                     # else: pending — Telegram buttons decide
                     if self.notifier.email and self.notifier.email.enabled:
                         self.notifier.email.send(
@@ -184,6 +192,8 @@ class TradingBot:
                             f"{sig.reasoning}\n\nApprove or reject in Telegram.")
                 else:
                     self.execute(sig)   # approval not required -> auto mode
+
+        log.info("Scan complete: %s symbol(s) scanned, %s signal(s) generated", scanned, signaled)
 
     def _live_open_count(self) -> int:
         n = 0
