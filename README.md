@@ -1,0 +1,66 @@
+# AI Trading Bot
+
+Automated multi-market trading bot with AI signal analysis, one-tap Telegram approval, automatic stop-loss/take-profit, notifications, and a **prop-firm challenge guard** (FundedNext-style daily/max loss rules). Supports **Indian stocks (NSE), forex pairs, and crypto** — in paper mode (virtual money, live prices) or live mode (FundedNext/OctaFX via MT5, Angel One free API, Zerodha).
+
+**How a trade happens:** the bot scans markets on a schedule → technical rules find a candidate setup → **Groq AI (free, Llama 3.3 70B)** validates it and assigns confidence → risk engine sizes the position (1% risk, ATR-based SL/TP) → you get a **Telegram message with ✅ Approve / ❌ Reject buttons** (+ email copy) → on approve, the order executes with stop-loss and take-profit attached → the bot monitors positions and notifies you of every SL/TP hit → daily P&L summary at 18:00 IST. Your only job is tapping Approve.
+
+## Quick start — one command
+
+**Windows:** double-click `run.bat` (or type `run.bat` in cmd). It creates a virtual environment, installs everything, opens `.env` in Notepad on first run for your keys, then starts the bot.
+
+**Linux/macOS:** `./run.sh` (or `./run.sh -d` to run in the background). **Docker:** `docker compose up -d`.
+
+## Manual setup (what the launcher automates)
+
+```bash
+cd AI_Trading_Bot
+pip install -r requirements.txt
+copy .env.example .env
+```
+
+1. **Groq AI key** (free): [console.groq.com](https://console.groq.com) → API Keys → paste into `GROQ_API_KEY`.
+2. **Telegram**: message [@BotFather](https://t.me/BotFather) → `/newbot` → paste token into `TELEGRAM_BOT_TOKEN` → send your bot any message → run `python setup_telegram.py` → paste the printed `TELEGRAM_CHAT_ID`.
+3. **Email** (optional): Gmail App Password ([myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords)) into `EMAIL_*`.
+4. Start: `python main.py`
+
+Everything starts in **paper mode** — no broker account or money needed. Edit `config.yaml` to choose symbols, risk %, scan interval, and approval settings.
+
+## Going live
+
+**FundedNext prop challenge (forex + crypto, via MetaTrader 5, Windows):** FundedNext accounts run on MT5, so the standard adapter works — install the MT5 terminal, log in with the credentials FundedNext emails you (server name is in that email), `pip install MetaTrader5`, fill `MT5_LOGIN/MT5_PASSWORD/MT5_SERVER` in `.env`, set `markets.forex.mode: live`. The same adapter works with OctaFX, Exness, or any MT5 broker. SL/TP are enforced server-side by MT5 — they trigger even if your PC goes offline.
+
+**Prop-firm guard:** the `propfirm:` section in `config.yaml` mirrors your challenge dashboard (account size, 5% daily loss, 10% max loss, 5 min trading days, profit target). The bot tracks equity (real MT5 equity when live), counts trading days, warns you on Telegram at 50% of any limit, and **halts trading at 80% of a limit** — so a bad day stops the bot before it burns your challenge. Halt/warning thresholds are configurable; delete `propfirm_state.json` to reset for a new challenge.
+
+**Indian stocks — Angel One (FREE, recommended):** SmartAPI costs nothing. Open a free Angel One account, create an app at [smartapi.angelbroking.com](https://smartapi.angelbroking.com), enable TOTP and save the secret, `pip install smartapi-python pyotp logzero websocket-client`, fill the `ANGEL_*` vars in `.env`, set `markets.india.mode: live`. Login is fully automatic (TOTP) — no daily manual step. The bot manages SL/TP by monitoring prices and squaring off (MIS intraday).
+
+**Indian stocks — Zerodha (alternative):** Kite Connect costs ~₹2,000/month and its access token must be regenerated manually every morning. Set `markets.india.broker: zerodha` if you prefer it.
+
+## Files
+
+`main.py` orchestrator · `config.yaml` all settings · `bot/strategy.py` signal pipeline · `bot/ai.py` Groq analysis · `bot/indicators.py` EMA/RSI/MACD/ATR + rule prefilter · `bot/risk.py` risk limits & daily-loss circuit breaker · `bot/propfirm.py` FundedNext/prop challenge guard (`propfirm_state.json`) · `bot/paper.py` paper broker (state in `paper_state.json`) · `bot/brokers/` MT5 (FundedNext/OctaFX) + Angel One + Zerodha adapters · `bot/approvals.py` Telegram approve/reject flow · `bot/notify.py` Telegram + email · `bot/journal.py` SQLite trade log (`journal.db`) · `backtest.py` quick rule-layer backtest.
+
+## Risk controls (config.yaml)
+
+Risk per trade 1% of balance · stop-loss 1.5×ATR, take-profit 2.5×ATR (≈1.67 reward:risk) · max 4 open trades · trading halts for the day at −4% daily loss · per-symbol 60-min signal cooldown · signals expire after 20 min without approval · NSE trades only during market hours (9:15–15:30 IST).
+
+## Hosting
+
+**Your PC:** just `python main.py` (must be running during market hours; required anyway for MT5 live).
+
+**Docker (recommended for servers):**
+
+```bash
+docker compose up -d          # build + run in background, auto-restarts
+docker compose logs -f        # follow the bot log
+```
+
+State (paper portfolio, journal, prop-firm tracking, logs) persists in the `bot-state` volume across restarts and rebuilds. **Docker limitation:** the `MetaTrader5` package is Windows-only, so a Linux container handles paper trading + live Angel One/Zerodha, but the live FundedNext/MT5 leg must run on a Windows machine (your PC or a Windows VPS). Wine-based MT5 containers exist but are fragile — not recommended for real money.
+
+**Free cloud (24/7):** Oracle Cloud Always-Free VM (ARM, 4 cores/24GB — genuinely free) → install Docker → copy the folder → `docker compose up -d`. Railway/Render free tiers sleep — not suitable for a trading loop.
+
+## Important warnings
+
+- **Trading involves substantial risk of loss.** This bot is a tool, not financial advice; no strategy — AI or otherwise — guarantees profits. Backtest and paper trade for at least a few weeks before going live, and only trade money you can afford to lose.
+- Start live trading on **demo/small size**. Verify OctaFX and CFD trading are permitted in your jurisdiction (forex/CFD rules in India are restrictive — RBI permits only INR-pair derivatives on Indian exchanges; offshore forex trading may violate FEMA).
+- yfinance quotes can lag a few seconds to minutes; paper fills are approximations.
+- Free Groq tier has rate limits — the rule prefilter keeps AI calls low, but very large symbol lists may hit them.

@@ -1,0 +1,24 @@
+# Secrets — never commit
+.env
+
+# Runtime state & logs
+paper_state.json
+propfirm_state.json
+journal.db
+angel_scrips.json
+bot.log
+*.log
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

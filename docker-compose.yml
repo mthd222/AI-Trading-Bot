@@ -1,0 +1,19 @@
+services:
+  tradingbot:
+    build: .
+    container_name: ai-trading-bot
+    env_file: .env                 # GROQ / TELEGRAM / EMAIL / ANGEL_* secrets
+    environment:
+      - TZ=Asia/Kolkata
+      - BOT_STATE_DIR=/app/state
+    volumes:
+      - bot-state:/app/state       # paper portfolio, journal.db, propfirm state, bot.log
+      # To tweak config without rebuilding, uncomment:
+      # - ./config.yaml:/app/config.yaml:ro
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  bot-state:

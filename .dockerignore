@@ -1,0 +1,9 @@
+.env
+*.log
+journal.db
+paper_state.json
+propfirm_state.json
+angel_scrips.json
+__pycache__/
+*.pyc
+.git

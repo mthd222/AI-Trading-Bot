@@ -1,0 +1,11 @@
+yfinance>=0.2.40
+pandas>=2.0
+numpy>=1.24
+requests>=2.31
+python-dotenv>=1.0
+PyYAML>=6.0
+
+# --- Optional: live trading adapters (install only what you use) ---
+# MetaTrader5>=5.0.45        # Any MT5 account: FundedNext challenge, OctaFX, Exness (Windows only)
+# smartapi-python pyotp logzero websocket-client   # Angel One SmartAPI (FREE Indian stock API)
+# kiteconnect>=5.0           # Zerodha Kite Connect (alternative, ~Rs 2000/mo)
