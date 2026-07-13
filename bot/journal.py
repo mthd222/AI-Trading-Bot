@@ -16,7 +16,7 @@ def _conn():
         market TEXT,
         symbol TEXT,
         side TEXT,
-        event TEXT,          -- signal | approved | rejected | expired | filled | closed | error
+        event TEXT,          -- signal | filled | closed | error
         entry REAL, stop_loss REAL, take_profit REAL, quantity REAL,
         confidence INTEGER,
         pnl REAL,

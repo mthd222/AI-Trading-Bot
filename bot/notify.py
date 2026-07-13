@@ -1,4 +1,4 @@
-"""Notifications: Telegram (with inline Approve/Reject buttons) + email (SMTP)."""
+"""Notifications: Telegram (fills/closes/monitoring + read-only controls) + email (SMTP)."""
 import logging
 import os
 import smtplib

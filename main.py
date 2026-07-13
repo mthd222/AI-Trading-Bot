@@ -1,10 +1,16 @@
 """
-AI Trading Bot — orchestrator (v1.1: prop-firm guard + Angel One).
+AI Trading Bot — orchestrator (v1.2: direct execution + hedging + news trading).
 
 Pipeline every scan interval:
-  market data -> indicators -> rule prefilter -> Groq AI -> risk checks
-  -> Telegram approval (buttons) -> broker execution with SL/TP
+  market data -> indicators -> rule prefilter -> Groq AI -> news blackout check
+  -> risk checks -> direct broker execution with SL/TP (hedging-aware)
   -> continuous SL/TP monitoring -> fill/close notifications -> daily summary.
+
+A separate, faster loop watches the economic calendar for the opt-in
+news-breakout strategy (see config.yaml `news.breakout`).
+
+Telegram is notification + read-only control only (status/balance/close) —
+there is no trade approval step; every signal executes immediately.
 
 Run:  python main.py
 Stop: Ctrl+C
@@ -21,8 +27,8 @@ import yaml
 from dotenv import load_dotenv
 
 from bot import journal, strategy
-from bot.approvals import ApprovalManager
 from bot.hours import is_open
+from bot.news import BreakoutTracker, NewsCalendar
 from bot.notify import Notifier, format_signal
 from bot.paper import PaperBroker
 from bot.propfirm import PropFirmGuard
@@ -107,15 +113,18 @@ class TradingBot:
         self.cfg = load_config()
         self.notifier = Notifier(self.cfg)
         self.telegram = self.notifier.telegram
-        self.approvals = ApprovalManager(self.telegram, self.cfg) if self.telegram else None
         self.controls = TelegramControl(self) if self.telegram else None
-        self.approval_required = self.cfg.get("approval", {}).get("required", False)
         self.paper = PaperBroker(self.cfg["risk"]["paper_starting_balance"])
         self.risk = RiskManager(self.cfg)
         pf = self.cfg.get("propfirm", {})
         self.propfirm = PropFirmGuard(self.cfg) if pf.get("enabled") else None
+        news_cfg = self.cfg.get("news", {})
+        self.news_calendar = NewsCalendar(cache_minutes=news_cfg.get("cache_minutes", 30))
+        self.news_tracker = BreakoutTracker()
         self.live_brokers: dict[str, object] = {}
+        self._hedging_warned: set[str] = set()
         self._last_scan = 0.0
+        self._last_news_check = 0.0
         self._last_summary_day = ""
         self.running = True
 
@@ -126,8 +135,27 @@ class TradingBot:
             return self.paper
         name = mcfg["broker"]
         if name not in self.live_brokers:
-            self.live_brokers[name] = build_live_broker(name)   # may raise
+            broker = build_live_broker(name)   # may raise
+            self.live_brokers[name] = broker
+            self._check_hedging(name, broker)
         return self.live_brokers[name]
+
+    def _check_hedging(self, name: str, broker) -> None:
+        """MT5 hedging vs netting is an account-side setting the bot can't change —
+        verify it once per broker connection and warn if it isn't hedging."""
+        if name in self._hedging_warned or not hasattr(broker, "hedging"):
+            return
+        self._hedging_warned.add(name)
+        if not broker.hedging:
+            mode = getattr(broker, "margin_mode_name", "unknown")
+            msg = (f"⚠️ <b>MT5 account is NOT in hedging mode</b> (mode: {mode}). "
+                   f"Opposite-direction trades on the same symbol will be netted by the "
+                   f"broker instead of held as separate hedge positions. Ask your broker "
+                   f"to switch the account to hedging if that's not intended.")
+            log.warning("Broker %s margin mode is %s, not hedging", name, mode)
+            self.notifier.info(f"[TradingBot] {name} margin mode warning", msg)
+        else:
+            log.info("Broker %s confirmed in hedging mode", name)
 
     # ---------- scanning ----------
     def scan(self):
@@ -154,46 +182,44 @@ class TradingBot:
             balance = self.paper.balance(market)
             for sym in mcfg["symbols"]:
                 scanned += 1
-                sig = strategy.scan_symbol(market, sym, self.cfg, balance, mcfg["mode"])
+                sig = strategy.scan_symbol(market, sym, self.cfg, balance, mcfg["mode"], self.news_calendar)
                 if not sig:
                     continue
                 signaled += 1
                 journal.record("signal", sig)
                 log.info("SIGNAL %s %s conf=%s%%", sig.side.upper(), sig.broker_symbol, sig.confidence)
-
-                if self.approval_required:
-                    if not self.approvals:
-                        msg = "Approval required, but Telegram notifications are disabled; order was not sent."
-                        journal.record("error", sig, note=msg)
-                        log.warning("%s %s", msg, sig.broker_symbol)
-                        self.notifier.info(
-                            f"[TradingBot] Approval blocked: {sig.broker_symbol}",
-                            f"Approval blocked for {sig.broker_symbol}: {msg}")
-                        continue
-                    status = self.approvals.submit(sig)
-                    if status == "auto_approved":
-                        self.execute(sig)
-                    elif status == "blocked":
-                        msg = "Approval required, but Telegram is not configured; order was not sent."
-                        journal.record("error", sig, note=msg)
-                        self.notifier.info(
-                            f"[TradingBot] Approval blocked: {sig.broker_symbol}",
-                            f"Approval blocked for {sig.broker_symbol}: {msg}")
-                    elif status == "failed":
-                        msg = "Telegram send failed; approval request was not delivered, order was not sent."
-                        journal.record("error", sig, note=msg)
-                        log.error("%s %s", msg, sig.broker_symbol)
-                    # else: pending — Telegram buttons decide
-                    if self.notifier.email and self.notifier.email.enabled:
-                        self.notifier.email.send(
-                            f"[TradingBot] Signal: {sig.side.upper()} {sig.broker_symbol} ({sig.confidence}%)",
-                            f"{sig.side.upper()} {sig.broker_symbol}\nEntry {sig.entry} SL {sig.stop_loss} "
-                            f"TP {sig.take_profit} Qty {sig.quantity}\nR:R {sig.risk_reward()}\n\n"
-                            f"{sig.reasoning}\n\nApprove or reject in Telegram.")
-                else:
-                    self.execute(sig)   # approval not required -> auto mode
+                self.execute(sig)
 
         log.info("Scan complete: %s symbol(s) scanned, %s signal(s) generated", scanned, signaled)
+
+    # ---------- news breakout (opt-in, separate faster cadence) ----------
+    def check_news_breakouts(self):
+        bcfg = self.cfg.get("news", {}).get("breakout", {})
+        if not bcfg.get("enabled"):
+            return
+        for market in bcfg.get("markets", []):
+            mcfg = self.cfg["markets"].get(market)
+            if not mcfg or not mcfg.get("enabled"):
+                continue
+            if not is_open(mcfg.get("trading_hours", "24x7")):
+                continue
+            ok, reason = self.risk.can_open(len(self.paper.open_positions()) + self._live_open_count())
+            if not ok:
+                continue
+            if self.propfirm and self.propfirm.covers(mcfg["broker"]):
+                pf_ok, _ = self.propfirm.can_trade()
+                if not pf_ok:
+                    continue
+
+            balance = self.paper.balance(market)
+            for sym in mcfg["symbols"]:
+                sig = strategy.news_breakout_scan(
+                    market, sym, self.cfg, balance, mcfg["mode"], self.news_calendar, self.news_tracker)
+                if not sig:
+                    continue
+                journal.record("signal", sig, note="news_breakout")
+                log.info("NEWS BREAKOUT %s %s", sig.side.upper(), sig.broker_symbol)
+                self.execute(sig)
 
     def _live_open_count(self) -> int:
         n = 0
@@ -268,23 +294,13 @@ class TradingBot:
             subject = "PropFirm HALT" if kind == "halt" else "PropFirm warning"
             self.notifier.info(f"[TradingBot] {subject}", msg)
 
-    # ---------- approvals ----------
-    def handle_approvals(self, callbacks: list[dict] | None = None):
-        if not self.approvals:
-            return
-        for action, sig in self.approvals.process(callbacks):
-            journal.record(action, sig)
-            if action == "approved":
-                self.execute(sig)
-
+    # ---------- telegram (notifications + read-only controls only) ----------
     def handle_telegram(self):
         if not self.telegram:
             return
         updates = self.telegram.poll_updates()
-        approval_callbacks = updates.get("callbacks", [])
         if self.controls:
-            approval_callbacks = self.controls.process_updates(updates)
-        self.handle_approvals(approval_callbacks)
+            self.controls.process_updates(updates)
 
     # ---------- daily summary ----------
     def daily_summary(self):
@@ -310,20 +326,25 @@ class TradingBot:
         log.info("Bot started. Markets: %s",
                  ", ".join(m for m, c in self.cfg["markets"].items() if c.get("enabled")))
         self.notifier.info("[TradingBot] Started",
-                           "🤖 <b>AI Trading Bot started</b>\nScanning for setups. "
-                           "You'll receive signals here for approval.\n\n"
+                           "🤖 <b>AI Trading Bot started</b>\nScanning for setups and trading "
+                           "directly — no approval step. You'll be notified here when a trade "
+                           "executes, closes, or needs attention.\n\n"
                            "Send /help for balance, P/L, open trades, and close controls.")
         scan_every = self.cfg["loop"]["scan_interval_minutes"] * 60
         monitor_every = self.cfg["loop"]["monitor_interval_seconds"]
+        news_every = self.cfg.get("news", {}).get("breakout", {}).get("check_interval_seconds", 60)
         last_monitor = 0.0
 
         while self.running:
             try:
                 now = time.time()
-                self.handle_telegram()                # commands + approval buttons
+                self.handle_telegram()                # commands + notifications only
                 if now - last_monitor >= monitor_every:
                     self.monitor()
                     last_monitor = now
+                if now - self._last_news_check >= news_every:
+                    self.check_news_breakouts()
+                    self._last_news_check = now
                 if now - self._last_scan >= scan_every:
                     self.scan()
                     self._last_scan = now

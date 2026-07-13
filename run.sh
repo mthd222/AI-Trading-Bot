@@ -38,6 +38,6 @@ if [ "$1" = "-d" ]; then
     nohup python main.py > /dev/null 2>&1 &
     echo "[START] Bot running in background (PID $!). Logs: bot.log. Stop: kill $!"
 else
-    echo "[START] AI Trading Bot running — approvals arrive on Telegram. Ctrl+C to stop."
+    echo "[START] AI Trading Bot running — trades execute directly, Telegram sends notifications only. Ctrl+C to stop."
     exec python main.py
 fi

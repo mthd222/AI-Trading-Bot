@@ -29,14 +29,11 @@ class TelegramControl:
     def __init__(self, bot):
         self.bot = bot
 
-    def process_updates(self, updates: dict) -> list[dict]:
-        approval_callbacks = []
+    def process_updates(self, updates: dict) -> None:
         for msg in updates.get("messages", []):
             self._handle_message((msg.get("text") or "").strip())
         for cb in updates.get("callbacks", []):
-            if not self._handle_callback(cb):
-                approval_callbacks.append(cb)
-        return approval_callbacks
+            self._handle_callback(cb)
 
     def _handle_message(self, text: str):
         if not text.startswith("/"):
@@ -60,10 +57,11 @@ class TelegramControl:
             else:
                 self._send(self.close_text(arg))
 
-    def _handle_callback(self, cb: dict) -> bool:
+    def _handle_callback(self, cb: dict) -> None:
         payload = cb.get("data", "")
         if not payload.startswith("control:"):
-            return False
+            self.bot.telegram.answer_callback(cb["callback_id"], "Unknown control.")
+            return
         _, action, value = (payload.split(":", 2) + [""])[:3]
         if action == "refresh":
             self.bot.telegram.answer_callback(cb["callback_id"], "Refreshing.")
@@ -73,18 +71,19 @@ class TelegramControl:
             self._send(self.close_text(value))
         else:
             self.bot.telegram.answer_callback(cb["callback_id"], "Unknown control.")
-        return True
 
     def status_text(self) -> str:
         live_errors = self._ensure_live_brokers()
         open_positions = self._all_open_positions()
-        pending = len(self.bot.approvals.pending) if self.bot.approvals else 0
+        news_cfg = self.bot.cfg.get("news", {})
+        breakout_on = news_cfg.get("breakout", {}).get("enabled", False)
         lines = [
             "<b>Bot status</b>",
             f"Running: <code>{self.bot.running}</code>",
-            f"Approval required: <code>{self.bot.approval_required}</code>",
-            f"Pending approvals: <code>{pending}</code>",
+            "Execution mode: <code>direct (no approval step)</code>",
             f"Open trades: <code>{len(open_positions)}</code>",
+            f"News filter: <code>{news_cfg.get('enabled', False)}</code>  "
+            f"Breakout trading: <code>{breakout_on}</code>",
             "",
             self.balance_text(include_title=False),
         ]
@@ -121,6 +120,8 @@ class TelegramControl:
                 f"Floating P/L: <code>{summary['profit']:+,.2f} {currency}</code>",
                 f"Free margin: <code>{summary['margin_free']:,.2f} {currency}</code>",
             ])
+            if "margin_mode" in summary:
+                lines.append(f"Margin mode: <code>{html.escape(summary['margin_mode'])}</code>")
         if live_errors:
             lines.extend(["<b>Live broker warnings</b>", *[html.escape(e) for e in live_errors]])
         return "\n".join(lines)

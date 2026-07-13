@@ -55,7 +55,7 @@ if errorlevel 1 (
 )
 
 echo.
-echo [START] AI Trading Bot running - approvals arrive on Telegram. Ctrl+C to stop.
+echo [START] AI Trading Bot running - trades execute directly, Telegram sends notifications only. Ctrl+C to stop.
 python main.py
 
 pause

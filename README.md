@@ -1,8 +1,8 @@
 # AI Trading Bot
 
-Automated multi-market trading bot with AI signal analysis, one-tap Telegram approval, automatic stop-loss/take-profit, notifications, and a **prop-firm challenge guard** (FundedNext-style daily/max loss rules). Supports **Indian stocks (NSE), forex pairs, and crypto** — in paper mode (virtual money, live prices) or live mode (FundedNext/OctaFX via MT5, Angel One free API, Zerodha).
+Automated multi-market trading bot with AI signal analysis, **direct trade execution** (no approval step), automatic stop-loss/take-profit, hedging-aware MT5 execution, a news-avoidance/breakout module, and a **prop-firm challenge guard** (FundedNext-style daily/max loss rules). Supports **Indian stocks (NSE), forex pairs, and crypto** — in paper mode (virtual money, live prices) or live mode (FundedNext/OctaFX via MT5, Angel One free API, Zerodha).
 
-**How a trade happens:** the bot scans markets on a schedule → technical rules find a candidate setup → **Groq AI (free, Llama 3.3 70B)** validates it and assigns confidence → risk engine sizes the position (1% risk, ATR-based SL/TP) → you get a **Telegram message with ✅ Approve / ❌ Reject buttons** (+ email copy) → on approve, the order executes with stop-loss and take-profit attached → the bot monitors positions and notifies you of every SL/TP hit → daily P&L summary at 18:00 IST. Your only job is tapping Approve.
+**How a trade happens:** the bot scans markets on a schedule → technical rules find a candidate setup → **Groq AI (free, Llama 3.3 70B)** validates it and assigns confidence → a news filter blocks the signal if it falls in a high-impact news blackout window → risk engine sizes the position (1% risk, ATR-based SL/TP) → the order **executes immediately** with stop-loss and take-profit attached → Telegram notifies you of the fill → the bot monitors positions and notifies you of every SL/TP hit → daily P&L summary at 18:00 IST. Telegram is notification + read-only controls only — there's no approve/reject step, so review your `config.yaml` risk settings before going live.
 
 ## Quick start — one command
 
@@ -23,7 +23,7 @@ copy .env.example .env
 3. **Email** (optional): Gmail App Password ([myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords)) into `EMAIL_*`.
 4. Start: `python main.py`
 
-Everything starts in **paper mode** — no broker account or money needed. Edit `config.yaml` to choose symbols, risk %, scan interval, and approval settings.
+Everything starts in **paper mode** — no broker account or money needed. Edit `config.yaml` to choose symbols, risk %, scan interval, and news-filter settings.
 
 ## Going live
 
@@ -35,13 +35,24 @@ Everything starts in **paper mode** — no broker account or money needed. Edit 
 
 **Indian stocks — Zerodha (alternative):** Kite Connect costs ~₹2,000/month and its access token must be regenerated manually every morning. Set `markets.india.broker: zerodha` if you prefer it.
 
+## Hedging mode (MT5)
+
+Whether an MT5 account **nets** or **hedges** opposite-direction positions on the same symbol is a broker/account-side setting — the bot can't flip it, but it verifies it automatically. On connect, `bot/brokers/mt5_octafx.py` reads the account's real margin mode via `account_info()`, logs it, and sends a one-time Telegram warning if the account isn't in hedging mode. `/status` and `/balance` also show the current margin mode. On a hedging account, opening a new signal on a symbol that already has an open position creates an independent second position rather than netting against it — no extra config needed, just make sure your MT5 account itself is provisioned for hedging (FundedNext and most retail forex accounts are, by default).
+
+## News trading (forex-focused)
+
+Economic-calendar data comes from the free ForexFactory JSON feed — no API key needed. Two independent, config-driven behaviors in the `news:` section of `config.yaml`:
+
+- **Avoidance filter** (`news.enabled`, on by default) — blocks new signal generation for a symbol's currencies for a window before/after high-impact releases (NFP, rate decisions, etc.). This is the safer default and matches most prop-firm challenge rules.
+- **Breakout strategy** (`news.breakout.enabled`, off by default, opt-in per market) — arms a reference price shortly before a scheduled high-impact event, then fires a trade in the direction of the post-release move once it clears an ATR-based volatility threshold. Runs on its own faster loop (`news.breakout.check_interval_seconds`) so it can react within the trigger window. This skips the AI confidence gate by design (time-critical) and carries materially more risk than the normal signal path — many prop-firm challenges explicitly prohibit trading during news, so check your challenge rules before enabling it on a funded account.
+
 ## Files
 
-`main.py` orchestrator · `config.yaml` all settings · `bot/strategy.py` signal pipeline · `bot/ai.py` Groq analysis · `bot/indicators.py` EMA/RSI/MACD/ATR + rule prefilter · `bot/risk.py` risk limits & daily-loss circuit breaker · `bot/propfirm.py` FundedNext/prop challenge guard (`propfirm_state.json`) · `bot/paper.py` paper broker (state in `paper_state.json`) · `bot/brokers/` MT5 (FundedNext/OctaFX) + Angel One + Zerodha adapters · `bot/approvals.py` Telegram approve/reject flow · `bot/notify.py` Telegram + email · `bot/journal.py` SQLite trade log (`journal.db`) · `backtest.py` quick rule-layer backtest.
+`main.py` orchestrator · `config.yaml` all settings · `bot/strategy.py` signal pipeline + news-breakout scan · `bot/ai.py` Groq analysis · `bot/indicators.py` EMA/RSI/MACD/ATR + rule prefilter · `bot/news.py` economic calendar, news-avoidance filter, breakout tracker · `bot/risk.py` risk limits & daily-loss circuit breaker · `bot/propfirm.py` FundedNext/prop challenge guard (`propfirm_state.json`) · `bot/paper.py` paper broker (state in `paper_state.json`) · `bot/brokers/` MT5 (FundedNext/OctaFX, hedging-aware) + Angel One + Zerodha adapters · `bot/telegram_control.py` Telegram notifications + read-only controls · `bot/notify.py` Telegram + email · `bot/journal.py` SQLite trade log (`journal.db`) · `backtest.py` quick rule-layer backtest.
 
 ## Risk controls (config.yaml)
 
-Risk per trade 1% of balance · stop-loss 1.5×ATR, take-profit 2.5×ATR (≈1.67 reward:risk) · max 4 open trades · trading halts for the day at −4% daily loss · per-symbol 60-min signal cooldown · signals expire after 20 min without approval · NSE trades only during market hours (9:15–15:30 IST).
+Risk per trade 1% of balance · stop-loss 1.5×ATR, take-profit 2.5×ATR (≈1.67 reward:risk) · max 4 open trades · trading halts for the day at −4% daily loss · per-symbol 60-min signal cooldown · high-impact news blackout window (default ±15 min) · NSE trades only during market hours (9:15–15:30 IST). Every signal that clears these checks executes immediately — there is no manual approval step.
 
 ## Telegram controls
 

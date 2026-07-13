@@ -19,7 +19,8 @@ markets:
   forex:
     enabled: true
     mode: live             # live = any MT5 account (FundedNext challenge, OctaFX, Exness…)
-    broker: mt5
+    broker: mt5            # hedging vs netting is an account-side MT5 setting, verified
+                            # automatically at connect (bot warns via Telegram if not hedging)
     symbols:
       - data: EURUSD=X
         broker: EURUSD
@@ -75,9 +76,30 @@ propfirm:
   safety_buffer_pct: 80            # halt at 80% of a limit (never let the firm's rule trigger)
   applies_to_brokers: [mt5]        # guard applies to markets routed to MT5 (forex/crypto)
 
-approval:
-  required: true                   # true = every trade needs your Telegram approval
-  timeout_minutes: 20              # unanswered signals expire (no trade)
+# Every signal that clears the AI + risk checks executes immediately — no
+# Telegram approval step. Telegram is notification-only (fills, closes,
+# monitoring) plus read-only /status /balance /open /pnl /close controls.
+
+# Economic-calendar news handling. Data source: free ForexFactory JSON feed
+# (nfs.faireconomy.media) — no API key needed.
+news:
+  enabled: true                    # avoidance filter: block NEW signals near high-impact news
+  cache_minutes: 30                # how often to re-fetch the calendar
+  block_minutes_before: 15         # stop opening trades N minutes before a high-impact event
+  block_minutes_after: 15          # ...and N minutes after
+  min_impact: high                 # high | medium | low — minimum impact level to block on
+  applies_to_markets: [forex]      # forex currencies react most directly to the calendar
+
+  # Opt-in, higher-risk: trade the post-release volatility breakout instead of
+  # avoiding it. Off by default — enable deliberately per market.
+  breakout:
+    enabled: false
+    markets: []                    # e.g. [forex] to opt in
+    check_interval_seconds: 60     # separate, faster loop than the normal scan cadence
+    arm_minutes_before: 3          # capture the reference price this long before release
+    trigger_minutes_after: 10      # only trigger within this window after release
+    min_atr_multiple: 1.2          # price must move at least this many ATRs to trigger
+    min_impact: high
 
 loop:
   scan_interval_minutes: 15        # how often to scan for setups

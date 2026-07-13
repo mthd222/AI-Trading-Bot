@@ -8,6 +8,15 @@ Setup:
 3. Fill MT5_LOGIN / MT5_PASSWORD / MT5_SERVER in .env
    (e.g. server "FundedNext-Server" for challenges, "OctaFX-Demo" for OctaFX demo).
 SL/TP are attached natively to the order — MT5 enforces them server-side.
+
+Hedging: whether the account nets or hedges opposite-direction positions on the
+same symbol is an account-side broker setting, not something this code controls.
+On connect, the account's actual margin mode is read via account_info() and
+logged/exposed (`self.hedging`, `account_summary()['margin_mode']`); the bot
+warns via Telegram if it isn't hedging. On a hedging account, `place_order()`
+always opens an independent new position (TRADE_ACTION_DEAL) regardless of any
+existing position on the symbol, and `close_position()` always targets one
+specific ticket — both already behave correctly for hedge accounts.
 """
 import logging
 import os
@@ -52,6 +61,16 @@ class MT5Broker(Broker):
             raise RuntimeError(f"MT5 account_info failed: {mt5.last_error()}")
         log.info("MT5 connected: account %s, balance %s %s", info.login, info.balance, info.currency)
 
+        margin_modes = {
+            getattr(mt5, "ACCOUNT_MARGIN_MODE_RETAIL_NETTING", 0): "netting",
+            getattr(mt5, "ACCOUNT_MARGIN_MODE_RETAIL_HEDGING", 2): "hedging",
+            getattr(mt5, "ACCOUNT_MARGIN_MODE_EXCHANGE", 1): "exchange",
+        }
+        margin_mode = getattr(info, "margin_mode", None)
+        self.margin_mode_name = margin_modes.get(margin_mode, "unknown")
+        self.hedging = self.margin_mode_name == "hedging"
+        log.info("MT5 account margin mode: %s", self.margin_mode_name.upper())
+
     def equity(self) -> float | None:
         """Live account equity — fed to the prop-firm guard (FundedNext etc.)."""
         info = self.mt5.account_info()
@@ -71,6 +90,7 @@ class MT5Broker(Broker):
             "profit": float(info.profit),
             "margin": float(info.margin),
             "margin_free": float(info.margin_free),
+            "margin_mode": self.margin_mode_name,
         }
 
     def open_positions(self) -> list[dict]:
